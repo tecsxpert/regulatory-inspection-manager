@@ -1,71 +1,118 @@
-from flask import Flask, jsonify
+from flask import Flask, request, jsonify
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from dotenv import load_dotenv
-import os
 
-load_dotenv()
-from services.embeddings import load_embedding_model
-from services.chroma_client import initialize_chromadb
+from services.security import sanitize_input
 
+# Create Flask app
 app = Flask(__name__)
 
+# Configure CORS
+CORS(app, resources={
+    r"/*": {
+        "origins": ["http://localhost"]
+    }
+})
 
-# Rate limiting
+# Configure rate limiter
 limiter = Limiter(
-    get_remote_address,
-    app=app,
+    key_func=get_remote_address,
     default_limits=["30 per minute"]
 )
+
+limiter.init_app(app)
+
 
 # Security headers
 @app.after_request
 def add_security_headers(response):
-    # Fix 1: CSP with fallback directive
-    response.headers['Content-Security-Policy'] = (
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+
+    response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         "script-src 'self'; "
         "style-src 'self'; "
-        "img-src 'self'; "
+        "img-src 'self' data:; "
         "font-src 'self'; "
         "connect-src 'self'; "
-        "frame-ancestors 'none'"
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
     )
-    
-    response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains; preload'
-    response.headers.pop('Server', None)
-    response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
+
+    response.headers["Referrer-Policy"] = "no-referrer"
+
+    response.headers["Server"] = "SecureServer"
+
     return response
-# Import and register all route blueprints
-from routes.describe import describe_bp
-from routes.recommend import recommend_bp
-from routes.report import report_bp
-from routes.health import health_bp
-
-app.register_blueprint(describe_bp)
-app.register_blueprint(recommend_bp)
-app.register_blueprint(report_bp)
-app.register_blueprint(health_bp)
 
 
-@app.errorhandler(404)
-def not_found(e):
-    return jsonify({"error": "Endpoint not found"}), 404
+# Home route
+@app.route("/")
+def home():
+    return jsonify({
+        "message": "AI Service Running Successfully"
+    })
 
-@app.errorhandler(405)
-def method_not_allowed(e):
-    return jsonify({"error": "Method not allowed"}), 405
 
-@app.errorhandler(429)
-def rate_limit_exceeded(e):
-    return jsonify({"error": "Rate limit exceeded. Max 30 requests per minute."}), 429
+# Test route
+@app.route("/test", methods=["POST"])
+def test():
 
-if __name__ == '__main__':
-    load_embedding_model()
-    initialize_chromadb()
-    app.run(host='0.0.0.0', port=5000, debug=True)
- 
+    data = request.get_json()
+
+    # Validate JSON body
+    if not data:
+        return jsonify({
+            "success": False,
+            "content": None,
+            "is_fallback": False,
+            "error": "No JSON body provided"
+        }), 400
+
+    text = data.get("text", "")
+
+    # Empty input validation
+    if not text.strip():
+        return jsonify({
+            "success": False,
+            "content": None,
+            "is_fallback": False,
+            "error": "Empty input not allowed"
+        }), 400
+
+    # Input size validation
+    if len(text) > 5000:
+        return jsonify({
+            "success": False,
+            "content": None,
+            "is_fallback": False,
+            "error": "Input too large"
+        }), 400
+
+    # Sanitize input
+    sanitized = sanitize_input(text)
+
+    # Injection detection
+    if sanitized is None:
+        return jsonify({
+            "success": False,
+            "content": None,
+            "is_fallback": False,
+            "error": "Malicious input detected"
+        }), 400
+
+    return jsonify({
+        "success": True,
+        "content": sanitized,
+        "is_fallback": False
+    })
+
+
+# Run app
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)
