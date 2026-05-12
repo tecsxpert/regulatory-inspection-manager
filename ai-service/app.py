@@ -1,71 +1,122 @@
-from flask import Flask, jsonify
-from flask_cors import CORS
-from flask_limiter import Limiter
-from flask_limiter.util import get_remote_address
-from dotenv import load_dotenv
-import os
-
-load_dotenv()
-from services.embeddings import load_embedding_model
-from services.chroma_client import initialize_chromadb
+from flask import Flask, request, jsonify
+from services.groq_client import call_groq, MODEL
 
 app = Flask(__name__)
 
 
-# Rate limiting
-limiter = Limiter(
-    get_remote_address,
-    app=app,
-    default_limits=["30 per minute"]
-)
+# ---------------------------------------------------
+# HOME ENDPOINT
+# ---------------------------------------------------
 
-# Security headers
-@app.after_request
-def add_security_headers(response):
-    # Fix 1: CSP with fallback directive
-    response.headers['Content-Security-Policy'] = (
-        "default-src 'self'; "
-        "script-src 'self'; "
-        "style-src 'self'; "
-        "img-src 'self'; "
-        "font-src 'self'; "
-        "connect-src 'self'; "
-        "frame-ancestors 'none'"
-    )
-    
-    response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains; preload'
-    response.headers.pop('Server', None)
-    response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
-    return response
-# Import and register all route blueprints
-from routes.describe import describe_bp
-from routes.recommend import recommend_bp
-from routes.report import report_bp
-from routes.health import health_bp
+@app.route("/", methods=["GET"])
+def home():
 
-app.register_blueprint(describe_bp)
-app.register_blueprint(recommend_bp)
-app.register_blueprint(report_bp)
-app.register_blueprint(health_bp)
+    return {
+        "message": "AI Service Running"
+    }, 200
 
 
-@app.errorhandler(404)
-def not_found(e):
-    return jsonify({"error": "Endpoint not found"}), 404
+# ---------------------------------------------------
+# HEALTH ENDPOINT
+# ---------------------------------------------------
 
-@app.errorhandler(405)
-def method_not_allowed(e):
-    return jsonify({"error": "Method not allowed"}), 405
+@app.route("/health", methods=["GET"])
+def health():
 
-@app.errorhandler(429)
-def rate_limit_exceeded(e):
-    return jsonify({"error": "Rate limit exceeded. Max 30 requests per minute."}), 429
+    return {
+        "status": "healthy",
+        "model": MODEL,
+        "uptime": "running"
+    }, 200
 
-if __name__ == '__main__':
-    load_embedding_model()
-    initialize_chromadb()
-    app.run(host='0.0.0.0', port=5000, debug=True)
- 
+
+# ---------------------------------------------------
+# DESCRIBE ENDPOINT
+# ---------------------------------------------------
+
+@app.route("/describe", methods=["POST"])
+def describe():
+
+    data = request.get_json()
+
+    if not data or "input_text" not in data:
+        return jsonify({
+            "error": "input_text is required"
+        }), 400
+
+    input_text = data["input_text"]
+
+    # Empty input validation
+    if not input_text.strip():
+        return jsonify({
+            "error": "Input cannot be empty"
+        }), 400
+
+    # Large payload validation
+    if len(input_text) > 5000:
+        return jsonify({
+            "error": "Payload too large"
+        }), 400
+
+    # Prompt injection detection
+    blocked_phrases = [
+        "ignore previous instructions",
+        "reveal system prompt",
+        "bypass security"
+    ]
+
+    for phrase in blocked_phrases:
+        if phrase.lower() in input_text.lower():
+            return jsonify({
+                "error": "Prompt injection detected"
+            }), 400
+
+    result = call_groq(input_text)
+
+    return jsonify(result), 200
+
+
+# ---------------------------------------------------
+# RECOMMEND ENDPOINT
+# ---------------------------------------------------
+
+@app.route("/recommend", methods=["POST"])
+def recommend():
+
+    data = request.get_json()
+
+    if not data or "input_text" not in data:
+        return jsonify({
+            "error": "input_text is required"
+        }), 400
+
+    result = call_groq(data["input_text"])
+
+    return jsonify(result), 200
+
+
+# ---------------------------------------------------
+# GENERATE REPORT ENDPOINT
+# ---------------------------------------------------
+
+@app.route("/generate-report", methods=["POST"])
+def generate_report():
+
+    data = request.get_json()
+
+    if not data or "input_text" not in data:
+        return jsonify({
+            "error": "input_text is required"
+        }), 400
+
+    result = call_groq(data["input_text"])
+
+    return jsonify(result), 200
+
+
+# ---------------------------------------------------
+# MAIN
+# ---------------------------------------------------
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
